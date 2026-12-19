@@ -26,3 +26,9 @@ dist/
 .idea/
 Thumbs.db
 .DS_Store
+
+# Per-setup board calibration (depends on your camera and board position)
+calibration.json
+
+# Autosaved game (main.py)
+saved_game.pgn

@@ -33,6 +33,14 @@ mechanical design, number of joints, end effector.
 
 - Windows, Python 3.12, virtualenv in `.venv/` (not committed).
 - Activate: `.venv\Scripts\Activate.ps1` (PowerShell) — dependencies in `requirements.txt`.
+- Run scripts from the project root; vision scripts as modules so package imports work:
+  `python -m vision.calibrate`, then `python -m vision.board_view`, then `python main.py`.
+- Tests: `python -m unittest -v` (standard-library `unittest`, no camera needed).
+- `calibration.json` (board corners in camera pixels) is per-setup and git-ignored.
+- `saved_game.pgn` is autosaved by `main.py` after every detected move (git-ignored).
+- Code map: `vision/` camera, warp, move detection · `chess_logic/` notation, save/load ·
+  `ui/` OpenCV side panel · `main.py` game loop wiring them together.
+- Only one program can use the webcam at a time: close the others before running one.
 
 ## Instructions for the AI
 
