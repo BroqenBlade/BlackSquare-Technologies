@@ -1,0 +1,467 @@
+# Project Overview — ChessBot
+## BlackSquare Technologies
+
+### 1. General Description
+
+ChessBot is a personal engineering and robotics project focused on developing an automated robotic system capable of playing chess against a human opponent on a physical chessboard.
+
+The concept combines computer vision, robotics, mechanical design, inverse kinematics, software development, and chess-engine integration into a single system.
+
+The intended robot will use a camera to observe a physical chessboard, interpret the current game state, determine its next move using a chess engine, and physically execute that move using a robotic arm.
+
+The project is being developed under the conceptual company name **BlackSquare Technologies**.
+
+The long-term vision is to create a functional, reliable, and potentially commercially viable robotic chess-playing system. However, the immediate objective is to develop a working prototype while progressively learning and integrating the different technologies involved.
+
+This is an engineering project, not simply a software chess application. The physical interaction between the robotic arm and the chess pieces is a central part of the challenge.
+
+---
+
+### 2. Main Project Objectives
+
+The system should ultimately be capable of performing the following operations autonomously:
+
+1. **Observe the chessboard:** A camera captures an image of the physical chessboard and its pieces.
+2. **Interpret the board:** Computer vision algorithms identify the position of the pieces and reconstruct the current chess position.
+3. **Determine the game state:** The detected board configuration is converted into a format that can be interpreted by a chess library.
+4. **Calculate a move:** A chess engine determines the robot's next move based on the current position.
+5. **Translate the move into physical coordinates:** The chessboard squares are mapped to physical coordinates accessible to the robotic arm.
+6. **Calculate the required joint angles:** Inverse kinematics is used to determine the necessary positions of the robotic arm's actuators.
+7. **Execute the move:** The robot physically picks up the appropriate chess piece and places it on the destination square.
+8. **Verify the result:** The camera observes the board again to confirm that the physical move was executed correctly.
+
+The process should repeat until the game ends.
+
+---
+
+### 3. System Architecture
+
+The project can be divided into several interconnected subsystems.
+
+#### 3.1 Computer Vision
+
+**Purpose:** Allow the robot to visually understand the physical chessboard.
+
+The camera will provide images that must be processed to determine the location and identity of the chess pieces.
+
+Technologies currently being explored:
+- Python
+- OpenCV (`cv2`)
+- Image processing and computer vision techniques
+- Camera calibration and perspective transformation
+
+Potential development tasks:
+- Detect the boundaries and orientation of the chessboard.
+- Identify the 64 individual squares.
+- Establish a correspondence between image coordinates and chessboard coordinates.
+- Detect whether a square is occupied.
+- Classify pieces by type and color.
+- Convert the detected configuration into a standard chess position representation.
+
+A major consideration is that the camera must provide sufficiently consistent observations despite variations in lighting, shadows, piece orientation, and potential obstructions.
+
+The project has explored installing and using `opencv-python` as an initial step toward implementing this subsystem.
+
+The exact camera, mounting arrangement, detection algorithm, and computer vision architecture have not yet been finalized.
+
+#### 3.2 Chess Logic and Game Management
+
+**Purpose:** Interpret the chess position and determine the robot's next move.
+
+The Python library `python-chess` has been identified as a relevant tool.
+
+It provides functionality for:
+- Representing chessboards and their positions.
+- Generating and validating legal moves.
+- Managing game states.
+- Reading and writing FEN positions.
+- Managing PGN games.
+- Communicating with external chess engines through UCI.
+
+The library should act as the interface between the computer vision system and the chess engine.
+
+The intended workflow is:
+
+1. Computer vision identifies the board position.
+2. The position is reconstructed in a `python-chess` board object.
+3. The chess engine calculates a legal move.
+4. The move is converted into a physical source square and destination square.
+5. The motion-planning subsystem receives these coordinates.
+
+An important distinction is that chess logic and physical execution should remain separate. The chess engine should not need to know anything about the robot's mechanical configuration.
+
+The choice of chess engine has not yet been finalized.
+
+#### 3.3 Robotic Arm and Mechanical Design
+
+**Purpose:** Physically manipulate chess pieces on the board.
+
+The initial mechanical concept involves a robotic arm with multiple rotational joints.
+
+A two-segment planar robotic arm has already been considered as a starting point for understanding the mathematics of the system.
+
+The simplified model consists of:
+
+- Segment A: First arm link.
+- Segment B: Second arm link.
+- Joint 1: Rotational actuator at the base.
+- Joint 2: Rotational actuator connecting the two links.
+
+Each actuator controls a rotational degree of freedom.
+
+The goal is to determine the required joint angles to position the end effector at a specified Cartesian coordinate.
+
+This simplified model provides a foundation for understanding inverse kinematics before moving toward a more complete three-dimensional mechanical design.
+
+Potential mechanical components include:
+- Servo motors or stepper motors.
+- Structural links, potentially manufactured using 3D printing.
+- A gripping mechanism or other end effector suitable for manipulating chess pieces.
+- Mechanical supports and a stable base.
+- Motor drivers and a microcontroller.
+
+The actual number of joints, actuator types, link dimensions, mechanical arrangement, and end-effector design remain open engineering decisions.
+
+#### 3.4 Inverse Kinematics and Motion Planning
+
+This is one of the project's important mathematical and engineering components.
+
+The objective is to translate a desired Cartesian position into the corresponding joint angles.
+
+For a simplified two-link planar robotic arm:
+
+- \(L_1\): Length of the first link.
+- \(L_2\): Length of the second link.
+- \(\theta_1\): First joint angle.
+- \(\theta_2\): Second joint angle.
+- \(x,y\): Desired end-effector coordinates.
+
+The forward kinematics equations are:
+
+\[
+x=L_1\cos(\theta_1)+L_2\cos(\theta_1+\theta_2)
+\]
+
+\[
+y=L_1\sin(\theta_1)+L_2\sin(\theta_1+\theta_2)
+\]
+
+The inverse kinematics problem consists of solving these equations for \(\theta_1\) and \(\theta_2\), given \(x\) and \(y\).
+
+An analytical solution can be obtained using:
+
+\[
+\cos(\theta_2)=
+\frac{x^2+y^2-L_1^2-L_2^2}{2L_1L_2}
+\]
+
+\[
+\theta_2=\pm\cos^{-1}
+\left(
+\frac{x^2+y^2-L_1^2-L_2^2}{2L_1L_2}
+\right)
+\]
+
+\[
+\theta_1=
+\operatorname{atan2}(y,x)
+-
+\operatorname{atan2}
+\left(
+L_2\sin(\theta_2),
+L_1+L_2\cos(\theta_2)
+\right)
+\]
+
+The two possible solutions correspond to different arm configurations, commonly referred to as elbow-up and elbow-down configurations.
+
+Important considerations for future development:
+- Determine whether a target coordinate is reachable.
+- Handle multiple valid inverse kinematics solutions.
+- Respect actuator angular limits.
+- Avoid collisions with the chessboard and other pieces.
+- Generate smooth trajectories rather than simply jumping between joint angles.
+- Account for the vertical movement required to pick up and release pieces.
+
+The initial intention is to use Python to experiment with these equations and visualize the robotic arm.
+
+**Matplotlib** has been identified as a suitable library for plotting the links, joints, angles, and end-effector position. The visualization should make it possible to interactively experiment with different target coordinates and observe how the arm configuration changes.
+
+The initial two-link model is a learning and prototyping tool, not necessarily the final mechanical architecture.
+
+#### 3.5 Hardware Control and Electronics
+
+The mechanical system will eventually require a hardware-control layer responsible for translating calculated joint positions into physical actuator commands.
+
+Potential responsibilities:
+- Communicating with motors.
+- Controlling motor positions and speeds.
+- Reading actuator feedback where available.
+- Coordinating movement sequences.
+- Handling homing and calibration.
+- Managing emergency stops and mechanical limits.
+
+An Arduino-based implementation has previously been considered as part of the broader project.
+
+The final choice of microcontroller, communication protocol, motor drivers, and control architecture has not yet been established.
+
+A possible architecture is to use a computer running Python for computer vision, chess logic, and motion planning, while a microcontroller handles real-time motor control.
+
+---
+
+### 4. Software Development Environment
+
+Python is the primary programming language currently being explored for the project.
+
+Relevant libraries and tools include:
+
+| Tool | Intended purpose |
+|---|---|
+| Python | Main development language |
+| OpenCV | Image processing and computer vision |
+| python-chess | Chessboard representation and game logic |
+| Matplotlib | Robotic arm visualization and mathematical experimentation |
+| NumPy | Numerical calculations and coordinate transformations |
+| Stockfish or another UCI engine | Chess move calculation |
+| Git | Version control and collaborative development |
+
+The use of Git has already been discussed in the context of collaborating with other people.
+
+A collaborator created a Git repository, and the process of joining an existing repository, cloning it, and contributing changes has been explored.
+
+The project should use version control from the beginning to:
+- Maintain a history of development.
+- Allow multiple contributors to work independently.
+- Track modifications and resolve conflicts.
+- Experiment with different implementations using branches.
+- Keep the code organized and reproducible.
+
+Docker and development containers have also been discussed as potential tools for creating a consistent development environment across collaborators.
+
+Their implementation has not yet been established as a project requirement.
+
+---
+
+### 5. Proposed Software Organization
+
+The system should be developed as a collection of relatively independent modules.
+
+A possible initial structure is:
+
+```text
+BlackSquare-Technologies/
+│
+├── README.md
+├── requirements.txt
+│
+├── vision/
+│   ├── camera.py
+│   ├── board_detection.py
+│   ├── piece_detection.py
+│   └── calibration.py
+│
+├── chess_logic/
+│   ├── board_state.py
+│   ├── game_manager.py
+│   └── engine.py
+│
+├── robotics/
+│   ├── kinematics.py
+│   ├── motion_planning.py
+│   ├── robot_arm.py
+│   └── calibration.py
+│
+├── hardware/
+│   ├── motor_control.py
+│   └── communication.py
+│
+├── simulation/
+│   └── arm_visualization.py
+│
+└── tests/
+    ├── test_vision.py
+    ├── test_chess_logic.py
+    └── test_kinematics.py
+```
+
+This is a proposed organizational structure, not an existing or finalized repository structure.
+
+The main architectural principle is modularity.
+
+For example, the inverse kinematics module should accept a target position and return the necessary joint angles without needing to know whether the position originated from a chess move, a simulation, or a manually entered coordinate.
+
+Similarly, the chess logic module should return a chess move without needing to know how the robotic arm executes it.
+
+---
+
+### 6. Development Strategy
+
+The project is sufficiently complex that developing all subsystems simultaneously would introduce unnecessary difficulty.
+
+A progressive development approach is recommended.
+
+**Phase 1 — Software foundations**
+
+- Establish the Python development environment.
+- Set up Git and collaborative workflows.
+- Become familiar with NumPy, Matplotlib, and OpenCV.
+- Experiment with `python-chess`.
+- Establish the initial project structure.
+
+**Phase 2 — Chessboard recognition**
+
+- Capture images of a physical chessboard.
+- Detect the board and its individual squares.
+- Map image coordinates to chessboard coordinates.
+- Experiment with piece detection and classification.
+- Reconstruct chess positions in Python.
+
+**Phase 3 — Robotic arm simulation**
+
+- Establish the mechanical configuration.
+- Implement forward kinematics.
+- Implement inverse kinematics.
+- Visualize the arm using Matplotlib.
+- Test reachable and unreachable coordinates.
+- Investigate trajectory planning and collision avoidance.
+
+**Phase 4 — Mechanical prototype**
+
+- Select actuators and mechanical components.
+- Design the arm and its supporting structure.
+- Manufacture components, potentially using 3D printing.
+- Assemble the mechanical system.
+- Calibrate the physical dimensions and actuator positions.
+
+**Phase 5 — Hardware integration**
+
+- Establish communication between Python and the microcontroller.
+- Implement motor control.
+- Validate joint positioning.
+- Execute basic movements.
+- Implement a reliable pick-and-place sequence.
+
+**Phase 6 — Full system integration**
+
+- Connect the camera, chess logic, and robotic arm.
+- Convert chess moves into physical movements.
+- Implement move verification.
+- Handle special chess moves, including castling, en passant, and promotion.
+- Test complete games against human opponents.
+
+These phases are a proposed development roadmap. They do not imply that previous phases have been completed.
+
+---
+
+### 7. Main Engineering Challenges
+
+Several significant challenges will need to be addressed.
+
+**Computer vision reliability**
+
+Correctly identifying a chessboard and its pieces is not trivial. The system must distinguish between piece types and colors while dealing with lighting variations, shadows, and potentially overlapping visual features.
+
+**Coordinate calibration**
+
+The camera, chessboard, and robotic arm must share a consistent coordinate system.
+
+The software must accurately translate a detected chess square into a physical position that the robot can reach.
+
+**Mechanical reachability**
+
+The robotic arm must be able to access every square on the chessboard without exceeding its mechanical limits.
+
+The arm's geometry and mounting position will have a significant influence on the design.
+
+**Piece manipulation**
+
+Picking up and placing chess pieces introduces additional mechanical difficulties. Pieces must be grasped reliably, moved without knocking over neighboring pieces, and released accurately.
+
+**Motion planning**
+
+A direct movement between two positions may result in collisions with other pieces or the chessboard.
+
+The robot must therefore plan movements that account for obstacles and the vertical clearance needed to manipulate pieces.
+
+**Game-state synchronization**
+
+The physical board and the software representation must remain synchronized. The system should be able to detect unexpected human moves, failed robot movements, and discrepancies between the expected and observed board positions.
+
+**Integration**
+
+Each subsystem may work independently but still fail when combined. Clear interfaces, testing, and modular development will be important.
+
+---
+
+### 8. Project Identity and Vision
+
+The project is associated with the name **BlackSquare Technologies**.
+
+The name is intended to provide a recognizable identity for the robotics initiative, with the possibility of eventually developing it into a company focused on robotic chess systems.
+
+The project combines several interests:
+- Mechanical engineering.
+- Robotics and mechatronics.
+- Computer vision.
+- Software development.
+- Chess.
+
+The broader objective is to build a physical machine that can perceive, reason, and act in a real-world environment.
+
+The chessboard provides a relatively constrained environment in which these capabilities can be developed and tested.
+
+---
+
+### 9. Current Status and Known Decisions
+
+Based on the discussions and development activities so far:
+
+| Component | Current status |
+|---|---|
+| Project concept | Established |
+| Project name | BlackSquare Technologies |
+| Primary programming language | Python |
+| Computer vision library | OpenCV identified |
+| Chess library | python-chess identified |
+| Visualization library | Matplotlib identified |
+| Version control | Git explored |
+| Collaborative development | Discussed |
+| Inverse kinematics | Two-link planar model studied |
+| Robotic arm visualization | Initial implementation being explored |
+| Mechanical design | Not finalized |
+| Camera selection | Not finalized |
+| Chess engine | Not finalized |
+| Motor selection | Not finalized |
+| Microcontroller | Not finalized |
+| Full system integration | Not yet established |
+
+---
+
+### 10. Instructions for the AI Assisting With This Project
+
+The AI should act as a technical development assistant with expertise in mechanical engineering, robotics, computer vision, and Python programming.
+
+The following principles should guide its assistance:
+
+1. **Maintain project continuity.** Use this document as the baseline context. Distinguish between established decisions, proposed approaches, and unresolved questions.
+
+2. **Explain technical concepts clearly.** The project is also a learning exercise. When introducing mathematical or programming concepts, explain the reasoning behind them rather than providing unexplained code.
+
+3. **Prefer incremental development.** Break complicated problems into smaller, independently testable steps.
+
+4. **Avoid unnecessary complexity.** Prefer straightforward implementations that are easy to understand, modify, and debug. Do not introduce elaborate frameworks unless they provide a clear benefit.
+
+5. **Respect the separation between subsystems.** Keep computer vision, chess logic, kinematics, motion planning, and hardware control modular.
+
+6. **Prioritize practical engineering considerations.** Account for physical dimensions, actuator limitations, tolerances, calibration, collisions, and real-world reliability.
+
+7. **Provide functional code.** When proposing code, ensure that the examples are internally consistent, explain dependencies, and indicate where each file belongs in the project.
+
+8. **Identify assumptions.** Do not present an unverified mechanical configuration, hardware selection, or software architecture as an established project decision.
+
+9. **Support collaborative development.** Consider Git workflows, code organization, documentation, and testing when suggesting implementation approaches.
+
+10. **Think toward the complete system.** Individual solutions should ideally contribute to the eventual objective of an autonomous physical chess-playing robot.
+
+The ultimate goal is not simply to make an arm move or to create software that plays chess. It is to integrate perception, decision-making, and physical actuation into one functional autonomous system.
+

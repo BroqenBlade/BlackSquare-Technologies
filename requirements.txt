@@ -1,0 +1,7 @@
+# Install with:  python -m pip install -r requirements.txt
+opencv-python==5.1.0.95
+# "chess" is the current PyPI name of the python-chess library (import chess).
+# The "python-chess" package name is now only an empty alias that installs this one.
+chess==1.11.2
+numpy==2.5.5
+matplotlib==3.11.2
