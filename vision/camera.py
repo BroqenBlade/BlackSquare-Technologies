@@ -32,6 +32,16 @@ def frame_size(cap: cv2.VideoCapture) -> tuple[int, int]:
     return int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
 
+def average_frames(cap: cv2.VideoCapture, n: int = 5):
+    """Average n fresh frames to reduce camera noise. Returns a float32 BGR image."""
+    read_frame(cap)  # discard one frame, in case the driver had an old one queued
+    total = None
+    for _ in range(n):
+        frame = read_frame(cap).astype("float32")
+        total = frame if total is None else total + frame
+    return total / n
+
+
 def read_frame(cap: cv2.VideoCapture):
     """Read one frame, retrying through occasional dropped frames.
 

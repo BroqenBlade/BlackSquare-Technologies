@@ -36,6 +36,29 @@ def move_list_lines(board: chess.Board) -> list[str]:
     return lines
 
 
+def board_at_ply(board: chess.Board, ply: int) -> chess.Board:
+    """The game as it was after its first `ply` half-moves (0 = the starting position).
+
+    The returned board keeps the history up to that point, so the game can continue
+    from there (and be saved, undone, etc.); the later moves are dropped.
+    """
+    if not 0 <= ply <= len(board.move_stack):
+        raise ValueError(f"ply must be between 0 and {len(board.move_stack)}, got {ply}")
+    earlier = board.root()
+    for move in board.move_stack[:ply]:
+        earlier.push(move)
+    return earlier
+
+
+def ply_label(board: chess.Board, ply: int) -> str:
+    """How to name the position after `ply` half-moves, e.g. '5... b5' or 'the start'."""
+    if ply == 0:
+        return "the start"
+    before = board_at_ply(board, ply - 1)
+    dots = "." if before.turn == chess.WHITE else "..."
+    return f"{before.fullmove_number}{dots} {before.san(board.move_stack[ply - 1])}"
+
+
 def save_game(board: chess.Board, path: Path = SAVE_FILE) -> None:
     """Write the game (starting position and all moves) to a PGN file."""
     game = chess.pgn.Game.from_board(board)

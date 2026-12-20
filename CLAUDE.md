@@ -33,14 +33,17 @@ mechanical design, number of joints, end effector.
 
 - Windows, Python 3.12, virtualenv in `.venv/` (not committed).
 - Activate: `.venv\Scripts\Activate.ps1` (PowerShell) — dependencies in `requirements.txt`.
+- One-click start: double-click `ChessBot.bat` (runs `main.py` with the venv's Python).
 - Run scripts from the project root; vision scripts as modules so package imports work:
-  `python -m vision.calibrate`, then `python -m vision.board_view`, then `python main.py`.
+  `python main.py` (starts with the calibration screen: automatic, M = manual, K = keep saved).
+  Standalone: `python -m vision.calibrate [--manual]`, `python -m vision.board_view`.
 - Tests: `python -m unittest -v` (standard-library `unittest`, no camera needed).
 - `calibration.json` (board corners in camera pixels) is per-setup and git-ignored.
 - `saved_game.pgn` is autosaved by `main.py` after every detected move (git-ignored).
-- Code map: `vision/` camera, warp, move detection · `chess_logic/` notation, save/load ·
+- Code map: `vision/` camera, calibration (auto + manual), warp, move detection · `chess_logic/` notation, save/load ·
   `ui/` OpenCV side panel · `main.py` game loop wiring them together.
 - Only one program can use the webcam at a time: close the others before running one.
+- Move-detection tuning values: constants at the top of `vision/move_detector.py` (see DECISIONS D2).
 
 ## Instructions for the AI
 

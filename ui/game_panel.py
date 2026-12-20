@@ -5,12 +5,15 @@ framework to learn. The panel is a separate image placed to the right of the boa
 """
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import chess
 import cv2
 import numpy as np
 
-from chess_logic.game_record import move_list_lines
+from chess_logic.game_record import board_at_ply
+
+PIECES_DIR = Path(__file__).resolve().parent.parent / "assets" / "pieces"
 
 PANEL_W = 400
 PANEL_H = 800
@@ -25,7 +28,8 @@ DIAGRAM_X, DIAGRAM_Y, DIAGRAM_SQ = 50, 20, 36   # 8 x 36 = 288 px wide
 LIGHT_SQ, DARK_SQ, LAST_MOVE = (190, 205, 215), (95, 125, 150), (90, 200, 230)
 
 # Move list: two columns of MOVE_ROWS full moves each.
-MOVES_Y, MOVE_ROWS, MOVE_LINE_H, MOVE_COL_W = 445, 11, 24, 185
+MOVES_Y, MOVE_ROWS, MOVE_LINE_H, MOVE_COL_W = 445, 9, 24, 185
+SELECTED = (150, 105, 50)   # background of the selected move in the picker
 
 
 @dataclass
@@ -42,9 +46,30 @@ class Button:
         return self.x0 <= x <= self.x1 and self.y0 <= y <= self.y1
 
 
-BUTTONS = [
-    Button("New game (N)", "new", 15, 735, 192, 785),
-    Button("Resume saved (L)", "resume", 208, 735, 385, 785),
+@dataclass
+class MoveToken:
+    """A clickable move in the move list."""
+    ply: int    # the position AFTER this many half-moves (0 = the start)
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+
+    def contains(self, x: int, y: int) -> bool:
+        return self.x0 <= x <= self.x1 and self.y0 <= y <= self.y1
+
+
+# Normal game mode: two rows of two buttons.
+GAME_BUTTONS = [
+    Button("New game (N)", "new", 10, 690, 195, 732),
+    Button("Load position (L)", "load", 205, 690, 390, 732),
+    Button("Reset reference (R)", "reset", 10, 742, 195, 784),
+    Button("Calibrate (C)", "calibrate", 205, 742, 390, 784),
+]
+# While picking a position to load.
+PICKER_BUTTONS = [
+    Button("Load (Enter)", "pick_load", 10, 690, 195, 732),
+    Button("Cancel (Esc)", "pick_cancel", 205, 690, 390, 732),
 ]
 
 
@@ -57,12 +82,34 @@ def _outlined(img, text, org, scale, color, outline):
     cv2.putText(img, text, org, FONT, scale, color, 2, cv2.LINE_AA)
 
 
-def _draw_diagram(panel: np.ndarray, board: chess.Board) -> None:
-    """The current position, White's view (a1 bottom-left), pieces as letters.
+_piece_cache: dict[str, np.ndarray | None] = {}
 
-    Letters: K king, Q queen, R rook, B bishop, N knight, P pawn.
-    White pieces are white letters, black pieces are black letters.
-    """
+
+def _piece_image(piece: chess.Piece) -> np.ndarray | None:
+    """The piece's picture (BGRA, DIAGRAM_SQ x DIAGRAM_SQ), loaded once; None if missing."""
+    name = ("w" if piece.color == chess.WHITE else "b") + piece.symbol().upper()  # e.g. "wK"
+    if name not in _piece_cache:
+        image = cv2.imread(str(PIECES_DIR / f"{name}.png"), cv2.IMREAD_UNCHANGED)
+        if image is not None and image.shape[2] == 4:
+            # INTER_AREA averages pixels when shrinking: smooth edges, no jagged lines.
+            image = cv2.resize(image, (DIAGRAM_SQ, DIAGRAM_SQ), interpolation=cv2.INTER_AREA)
+        else:
+            image = None
+        _piece_cache[name] = image
+    return _piece_cache[name]
+
+
+def _blend(panel: np.ndarray, image: np.ndarray, x: int, y: int) -> None:
+    """Draw a BGRA image onto the panel, using its alpha channel as transparency."""
+    h, w = image.shape[:2]
+    roi = panel[y:y + h, x:x + w].astype(np.float32)
+    alpha = image[:, :, 3:4].astype(np.float32) / 255.0  # 0 = transparent, 1 = opaque
+    panel[y:y + h, x:x + w] = (alpha * image[:, :, :3] + (1 - alpha) * roi).astype(np.uint8)
+
+
+def _draw_diagram(panel: np.ndarray, board: chess.Board) -> None:
+    """The current position, White's view (a1 bottom-left), with piece pictures
+    from assets/pieces (see CREDITS.md there)."""
     last = board.move_stack[-1] if board.move_stack else None
     for square in chess.SQUARES:
         file_index, rank_index = chess.square_file(square), chess.square_rank(square)
@@ -75,11 +122,15 @@ def _draw_diagram(panel: np.ndarray, board: chess.Board) -> None:
 
         piece = board.piece_at(square)
         if piece:
-            letter = piece.symbol().upper()
-            if piece.color == chess.WHITE:
-                _outlined(panel, letter, (x + 9, y + 27), 0.8, (255, 255, 255), (0, 0, 0))
-            else:
-                _outlined(panel, letter, (x + 9, y + 27), 0.8, (0, 0, 0), (255, 255, 255))
+            image = _piece_image(piece)
+            if image is not None:
+                _blend(panel, image, x, y)
+            else:  # images missing: fall back to letters
+                letter = piece.symbol().upper()
+                if piece.color == chess.WHITE:
+                    _outlined(panel, letter, (x + 9, y + 27), 0.8, (255, 255, 255), (0, 0, 0))
+                else:
+                    _outlined(panel, letter, (x + 9, y + 27), 0.8, (0, 0, 0), (255, 255, 255))
 
     bottom = DIAGRAM_Y + 8 * DIAGRAM_SQ
     for i in range(8):
@@ -87,49 +138,106 @@ def _draw_diagram(panel: np.ndarray, board: chess.Board) -> None:
         _text(panel, str(8 - i), (DIAGRAM_X - 18, DIAGRAM_Y + i * DIAGRAM_SQ + 24), 0.5, DIM)
 
 
-def _draw_moves(panel: np.ndarray, board: chess.Board) -> None:
-    lines = move_list_lines(board)
+def _move_entries(board: chess.Board):
+    """(line, number prefix or None, SAN, ply) for every half-move of the game."""
+    replay = board.root()
+    entries, line = [], -1
+    for i, move in enumerate(board.move_stack):
+        san = replay.san(move)
+        prefix = None
+        if replay.turn == chess.WHITE or line == -1:
+            line += 1
+            dots = "." if replay.turn == chess.WHITE else "..."
+            prefix = f"{replay.fullmove_number}{dots}"
+        entries.append((line, prefix, san, i + 1))
+        replay.push(move)
+    return entries, line + 1
+
+
+def _token(panel, text, x, y, ply, selected, color=TEXT) -> MoveToken:
+    (w, _), _ = cv2.getTextSize(text, FONT, 0.55, 1)
+    token = MoveToken(ply, x - 3, y - 17, x + w + 3, y + 6)
+    if selected:
+        cv2.rectangle(panel, (token.x0, token.y0), (token.x1, token.y1), SELECTED, -1)
+    _text(panel, text, (x, y), 0.55, color)
+    return token
+
+
+def _draw_moves(panel: np.ndarray, board: chess.Board, selected_ply: int | None) -> list[MoveToken]:
+    """Draw the move list; return the clickable moves."""
     _text(panel, "Moves", (15, MOVES_Y - 15), 0.65, TEXT, 2)
-    if not lines:
+    tokens = []
+    if selected_ply is not None:  # picker: "start" lets you go back to before move 1
+        tokens.append(_token(panel, "start", 100, MOVES_Y - 15, 0, selected_ply == 0, DIM))
+
+    entries, line_count = _move_entries(board)
+    if not entries:
         _text(panel, "(no moves yet)", (15, MOVES_Y + 15), 0.55, DIM)
-        return
+        return tokens
 
+    # Long game: show the latest moves, or the selected one in the picker.
     visible = 2 * MOVE_ROWS
-    hidden = max(0, len(lines) - visible)
-    if hidden:
-        # Long game: keep the latest moves visible. The full list is in saved_game.pgn.
-        lines = lines[hidden:]
-        _text(panel, f"(+{hidden} earlier)", (120, MOVES_Y - 15), 0.5, DIM)
-    for i, line in enumerate(lines):
-        col, row = divmod(i, MOVE_ROWS)
-        _text(panel, line, (15 + col * MOVE_COL_W, MOVES_Y + 15 + row * MOVE_LINE_H), 0.55)
+    first_line = max(0, line_count - visible)
+    if selected_ply:
+        selected_line = entries[selected_ply - 1][0]
+        first_line = min(first_line, selected_line)
+    if first_line:
+        _text(panel, f"(+{first_line} earlier)", (240, MOVES_Y - 15), 0.5, DIM)
+
+    cursor = {}  # line -> x where its next move goes
+    for line, prefix, san, ply in entries:
+        if not first_line <= line < first_line + visible:
+            continue
+        col, row = divmod(line - first_line, MOVE_ROWS)
+        y = MOVES_Y + 15 + row * MOVE_LINE_H
+        if prefix:
+            x = 15 + col * MOVE_COL_W
+            _text(panel, prefix, (x, y), 0.55, DIM)
+            (w, _), _ = cv2.getTextSize(prefix, FONT, 0.55, 1)
+            cursor[line] = x + w + 6
+        token = _token(panel, san, cursor[line], y, ply, ply == selected_ply)
+        tokens.append(token)
+        cursor[line] = token.x1 + 8
+    return tokens
 
 
-def _draw_buttons(panel: np.ndarray, resume_available: bool) -> None:
-    for button in BUTTONS:
-        enabled = button.action != "resume" or resume_available
-        fill = (90, 90, 90) if enabled else (60, 60, 60)
-        cv2.rectangle(panel, (button.x0, button.y0), (button.x1, button.y1), fill, -1)
+def _draw_buttons(panel: np.ndarray, buttons: list[Button]) -> None:
+    for button in buttons:
+        cv2.rectangle(panel, (button.x0, button.y0), (button.x1, button.y1), (90, 90, 90), -1)
         cv2.rectangle(panel, (button.x0, button.y0), (button.x1, button.y1), (150, 150, 150), 1)
-        (w, h), _ = cv2.getTextSize(button.label, FONT, 0.55, 1)
+        (w, h), _ = cv2.getTextSize(button.label, FONT, 0.5, 1)
         org = ((button.x0 + button.x1 - w) // 2, (button.y0 + button.y1 + h) // 2)
-        _text(panel, button.label, org, 0.55, TEXT if enabled else DIM)
+        _text(panel, button.label, org, 0.5, TEXT)
 
 
-def draw_panel(board: chess.Board, status: list[str], resume_available: bool) -> np.ndarray:
-    """Build the full panel image (PANEL_H x PANEL_W)."""
+def draw_panel(board: chess.Board, status: list[str], buttons: list[Button],
+               selected_ply: int | None = None) -> tuple[np.ndarray, list[MoveToken]]:
+    """Build the panel image (PANEL_H x PANEL_W). Returns (image, clickable moves).
+
+    selected_ply: in the position picker, the half-move whose position is previewed
+    in the diagram and highlighted in the move list. None in normal game mode.
+    """
     panel = np.full((PANEL_H, PANEL_W, 3), BACKGROUND, np.uint8)
-    _draw_diagram(panel, board)
+    shown = board if selected_ply is None else board_at_ply(board, selected_ply)
+    _draw_diagram(panel, shown)
     for i, line in enumerate(status[:3]):
         _text(panel, line, (15, 360 + 24 * i), 0.55, TEXT if i == 0 else DIM, 2 if i == 0 else 1)
-    _draw_moves(panel, board)
-    _draw_buttons(panel, resume_available)
-    return panel
+    tokens = _draw_moves(panel, board, selected_ply)
+    _draw_buttons(panel, buttons)
+    return panel, tokens
 
 
-def button_at(x: int, y: int) -> str | None:
+def button_at(buttons: list[Button], x: int, y: int) -> str | None:
     """The action of the button at panel coordinates (x, y), or None."""
-    for button in BUTTONS:
+    for button in buttons:
         if button.contains(x, y):
             return button.action
+    return None
+
+
+def token_at(tokens: list[MoveToken], x: int, y: int) -> int | None:
+    """The ply of the move clicked at panel coordinates (x, y), or None."""
+    for token in tokens:
+        if token.contains(x, y):
+            return token.ply
     return None

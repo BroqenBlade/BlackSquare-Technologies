@@ -6,24 +6,23 @@ Run from the project root (after vision.calibrate has created calibration.json):
 Two windows open:
   - "Camera"     : the raw feed with the calibrated board outline.
   - "Board view" : the warped top-down board, White's view (a1 bottom-left, h8 top-right),
-                   with the 8x8 grid, square names, and a circle at each square's centre.
+                   with the 8x8 grid and square names.
 Press Q or Esc to quit.
 
 How the warp works: see docs/perspective_warp.md.
 """
 
-import json
 import sys
 
 import cv2
 import numpy as np
 
-from vision.calibrate import CALIBRATION_FILE, CORNER_NAMES
+from vision.calibration_file import CORNER_NAMES, corners_for_frame, load_calibration
 from vision.camera import frame_size, open_camera, read_frame
 
 BOARD_PX = 800                 # side of the warped image, in pixels
 SQUARE_PX = BOARD_PX // 8      # 100 px per square
-SAMPLE_RADIUS = 20             # radius of the centre circle used later for occupancy
+SAMPLE_RADIUS = 20             # radius of the centre area used for move detection (not drawn)
 
 FILES = "abcdefgh"
 RANKS = "12345678"
@@ -51,17 +50,6 @@ def square_center(square: str) -> tuple[int, int]:
     return x + SQUARE_PX // 2, y + SQUARE_PX // 2
 
 
-def load_calibration():
-    """Load calibration.json. Returns (camera_index, (width, height), corners as 4x2 array)."""
-    if not CALIBRATION_FILE.exists():
-        raise RuntimeError(
-            f"{CALIBRATION_FILE.name} not found. Run 'python -m vision.calibrate' first."
-        )
-    data = json.loads(CALIBRATION_FILE.read_text())
-    corners = np.array([data["corners"][name] for name in CORNER_NAMES], dtype=np.float32)
-    return data["camera_index"], (data["frame_width"], data["frame_height"]), corners
-
-
 def compute_warp(corners: np.ndarray) -> np.ndarray:
     """3x3 perspective matrix mapping the 4 camera-image corners onto the 800x800 square."""
     destination = np.array([DESTINATION[name] for name in CORNER_NAMES], dtype=np.float32)
@@ -74,15 +62,17 @@ def open_board_camera():
     Returns (cap, matrix, corners). Raises RuntimeError if the calibration file is
     missing or the camera cannot be opened.
     """
-    camera_index, (cal_w, cal_h), corners = load_calibration()
-    cap = open_camera(camera_index, cal_w, cal_h)
+    data = load_calibration()
+    if data is None:
+        raise RuntimeError("calibration.json not found. Run 'python -m vision.calibrate' first.")
+    cal_w, cal_h = data["frame_width"], data["frame_height"]
+    cap = open_camera(data["camera_index"], cal_w, cal_h)
 
     width, height = frame_size(cap)
     if (width, height) != (cal_w, cal_h):
-        # Corners were clicked on a different image size: scale them to match.
         print(f"Warning: calibrated at {cal_w}x{cal_h} but camera gives {width}x{height}; "
               "scaling the corners. Re-run the calibration for best accuracy.")
-        corners = corners * np.array([width / cal_w, height / cal_h], dtype=np.float32)
+    corners = corners_for_frame(data, width, height)
 
     # Computed once: valid as long as the camera and the board don't move.
     return cap, compute_warp(corners), corners
@@ -94,7 +84,7 @@ def warp_frame(frame: np.ndarray, matrix: np.ndarray) -> np.ndarray:
 
 
 def draw_grid(board: np.ndarray) -> None:
-    """Draw grid lines, square names and centre circles onto the warped image (in place)."""
+    """Draw grid lines and square names onto the warped image (in place)."""
     for i in range(9):
         p = min(i * SQUARE_PX, BOARD_PX - 1)  # keep the last line inside the image
         cv2.line(board, (p, 0), (p, BOARD_PX - 1), (0, 255, 0), 1)
@@ -108,7 +98,6 @@ def draw_grid(board: np.ndarray) -> None:
                         0.5, (0, 0, 0), 3, cv2.LINE_AA)
             cv2.putText(board, square, (x + 5, y + 18), cv2.FONT_HERSHEY_SIMPLEX,
                         0.5, (0, 255, 255), 1, cv2.LINE_AA)
-            cv2.circle(board, square_center(square), SAMPLE_RADIUS, (255, 0, 255), 2)
 
 
 def main() -> int:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import chess
 
-from chess_logic.game_record import load_game, move_list_lines, save_game
+from chess_logic.game_record import board_at_ply, load_game, move_list_lines, ply_label, save_game
 
 
 def play(*sans: str, fen: str = chess.STARTING_FEN) -> chess.Board:
@@ -32,6 +32,32 @@ class TestMoveListLines(unittest.TestCase):
     def test_game_starting_with_black_to_move(self):
         board = play("e5", "Nf3", fen="rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1")
         self.assertEqual(move_list_lines(board), ["1... e5", "2. Nf3"])
+
+
+class TestBoardAtPly(unittest.TestCase):
+    def setUp(self):
+        self.game = play("e4", "e5", "Nf3", "Nc6", "Bb5")
+
+    def test_start_position(self):
+        self.assertEqual(board_at_ply(self.game, 0).fen(), chess.STARTING_FEN)
+
+    def test_middle_keeps_history_and_drops_later_moves(self):
+        earlier = board_at_ply(self.game, 3)
+        self.assertEqual(move_list_lines(earlier), ["1. e4 e5", "2. Nf3"])
+        self.assertEqual(earlier.turn, chess.BLACK)
+        self.assertEqual(len(self.game.move_stack), 5)  # the original game is untouched
+
+    def test_full_game_is_a_copy(self):
+        self.assertEqual(board_at_ply(self.game, 5).fen(), self.game.fen())
+
+    def test_out_of_range_raises(self):
+        with self.assertRaises(ValueError):
+            board_at_ply(self.game, 6)
+
+    def test_labels(self):
+        self.assertEqual(ply_label(self.game, 0), "the start")
+        self.assertEqual(ply_label(self.game, 1), "1. e4")
+        self.assertEqual(ply_label(self.game, 4), "2... Nc6")
 
 
 class TestSaveAndLoad(unittest.TestCase):

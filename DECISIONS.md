@@ -34,3 +34,31 @@ decided, why, and what it does *not* settle.
 - The system needs a known starting position and must stay in sync; recovering from a
   desync (e.g. a knocked-over piece) is not solved yet.
 - A real physical clock (and how it signals the computer) is not chosen.
+
+---
+
+## D2 — Move matching applies the most likely legal move; U undoes it
+
+**Date:** 2026-12-19
+**Status:** Accepted
+
+**Decision**
+- After a clock press, every legal move is scored from the change scores of the squares
+  it involves (from, to, plus the rook for castling and the captured pawn for en
+  passant). A move qualifies only if all of its squares changed above a noise level.
+- The best-scoring move is applied if it is clearly ahead of the runner-up. It is
+  rejected only when no legal move fits, or when the top two are close (both are shown).
+- Changes on unrelated squares (e.g. lighting noise) don't cause a rejection; they make
+  the result "low confidence": the move is applied with a warning, and **U** undoes it.
+- Promotion is always to a queen for now.
+- Tuning values are the constants at the top of `vision/move_detector.py`.
+
+**Why**
+- The first version refused any move when an unrelated square changed even slightly
+  (a real Bf8xa3 was rejected because of noise on h1). Rejections interrupt the game
+  more than an occasional wrong move that can be undone in one key press.
+
+**Consequences / open points**
+- A wrong low-confidence move can be applied; the player must notice the warning.
+- Change scores are now corrected for local lighting changes (gain estimated from the
+  surrounding squares), which removes most noise caused by light drifting or shadows.
