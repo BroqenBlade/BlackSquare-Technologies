@@ -26,7 +26,7 @@ The folder layout above is a *proposal* from the overview; create folders as the
 ## Status
 
 Phase 1 (software foundations). Decided: Python, OpenCV, python-chess, NumPy, Matplotlib,
-Git. **Not finalized:** camera, mounting, chess engine, motors, microcontroller,
+Git, Stockfish (engine). **Not finalized:** camera, mounting, motors, microcontroller,
 mechanical design, number of joints, end effector.
 
 ## Environment
@@ -40,10 +40,13 @@ mechanical design, number of joints, end effector.
 - Tests: `python -m unittest -v` (standard-library `unittest`, no camera needed).
 - `calibration.json` (board corners in camera pixels) is per-setup and git-ignored.
 - `saved_game.pgn` is autosaved by `main.py` after every detected move (git-ignored).
-- Code map: `vision/` camera, calibration (auto + manual), warp, move detection · `chess_logic/` notation, save/load ·
-  `ui/` OpenCV side panel · `main.py` game loop wiring them together.
+- Code map: `vision/` camera, calibration (auto + manual), warp, move detection · `chess_logic/` notation, save/load, engine, move-to-speech ·
+  `ui/` OpenCV side panel, voice · `main.py` game loop wiring them together.
+- Full game export: **P** (or the button) writes the whole game to a new `games/game_<date>_<time>.pgn` (git-ignored; players, date, result, custom start FEN included; `chess_logic/game_record.py: save_pgn`). `saved_game.pgn` stays the overwritten autosave.
+- Custom games: **I** (or the button) imports a FEN from the clipboard, **F** copies the current position's FEN (`chess_logic/game_record.py: board_from_fen`, `ui/clipboard.py`).
 - Only one program can use the webcam at a time: close the others before running one.
-- Move-detection tuning values: constants at the top of `vision/move_detector.py` (see DECISIONS D2).
+- Opponent: Stockfish at `engines/stockfish.exe` (git-ignored; see `engines/README.md`, or set `STOCKFISH_PATH`). Voice: pyttsx3 (`ui/voice.py`). See DECISIONS D3.
+- Move-detection tuning values: constants at the top of `vision/move_detector.py` (see DECISIONS D2, D4, D5); what stands on each square (empty/white/black) is learned by `vision/occupancy.py`. Stockfish's announced move is already on the board; SPACE always means a reply was played (D5).
 
 ## Instructions for the AI
 

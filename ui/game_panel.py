@@ -28,14 +28,14 @@ DIAGRAM_X, DIAGRAM_Y, DIAGRAM_SQ = 50, 20, 36   # 8 x 36 = 288 px wide
 LIGHT_SQ, DARK_SQ, LAST_MOVE = (190, 205, 215), (95, 125, 150), (90, 200, 230)
 
 # Move list: two columns of MOVE_ROWS full moves each.
-MOVES_Y, MOVE_ROWS, MOVE_LINE_H, MOVE_COL_W = 445, 9, 24, 185
+MOVES_Y, MOVE_ROWS, MOVE_LINE_H, MOVE_COL_W = 445, 6, 24, 185
 SELECTED = (150, 105, 50)   # background of the selected move in the picker
 
 
 @dataclass
 class Button:
     label: str
-    action: str
+    action: str | None   # None: a label drawn like a button, not clickable
     x0: int
     y0: int
     x1: int
@@ -59,17 +59,36 @@ class MoveToken:
         return self.x0 <= x <= self.x1 and self.y0 <= y <= self.y1
 
 
-# Normal game mode: two rows of two buttons.
-GAME_BUTTONS = [
-    Button("New game (N)", "new", 10, 690, 195, 732),
-    Button("Load position (L)", "load", 205, 690, 390, 732),
-    Button("Reset reference (R)", "reset", 10, 742, 195, 784),
-    Button("Calibrate (C)", "calibrate", 205, 742, 390, 784),
-]
+def game_buttons(engine_on: bool, human_white: bool, skill: int) -> list[Button]:
+    """The buttons in normal game mode (some labels show the current settings)."""
+    buttons = []
+    if engine_on:
+        buttons += [
+            Button("-", "skill_down", 10, 592, 60, 624),
+            Button(f"Stockfish level {skill}/20  (-/+)", None, 70, 592, 330, 624),
+            Button("+", "skill_up", 340, 592, 390, 624),
+        ]
+    opponent = "Opponent: Stockfish (O)" if engine_on else "Opponent: none (O)"
+    side = ("You play White (W)" if human_white else "You play Black (W)") if engine_on \
+        else "You play both sides"
+    buttons += [
+        Button(opponent, "toggle_engine", 10, 632, 195, 664),
+        Button(side, "toggle_side" if engine_on else None, 205, 632, 390, 664),
+        Button("New game (N)", "new", 10, 668, 195, 700),
+        Button("Load position (L)", "load", 205, 668, 390, 700),
+        Button("Reset reference (R)", "reset", 10, 704, 195, 736),
+        Button("Calibrate (C)", "calibrate", 205, 704, 390, 736),
+        Button("Copy FEN (F)", "copy_fen", 10, 740, 130, 772),
+        Button("Import FEN (I)", "import_fen", 140, 740, 260, 772),
+        Button("Save PGN (P)", "save_pgn", 270, 740, 390, 772),
+    ]
+    return buttons
+
+
 # While picking a position to load.
 PICKER_BUTTONS = [
-    Button("Load (Enter)", "pick_load", 10, 690, 195, 732),
-    Button("Cancel (Esc)", "pick_cancel", 205, 690, 390, 732),
+    Button("Load (Enter)", "pick_load", 10, 676, 195, 712),
+    Button("Cancel (Esc)", "pick_cancel", 205, 676, 390, 712),
 ]
 
 
@@ -203,25 +222,35 @@ def _draw_moves(panel: np.ndarray, board: chess.Board, selected_ply: int | None)
 
 def _draw_buttons(panel: np.ndarray, buttons: list[Button]) -> None:
     for button in buttons:
-        cv2.rectangle(panel, (button.x0, button.y0), (button.x1, button.y1), (90, 90, 90), -1)
-        cv2.rectangle(panel, (button.x0, button.y0), (button.x1, button.y1), (150, 150, 150), 1)
-        (w, h), _ = cv2.getTextSize(button.label, FONT, 0.5, 1)
+        clickable = button.action is not None
+        fill = (90, 90, 90) if clickable else (55, 55, 55)
+        cv2.rectangle(panel, (button.x0, button.y0), (button.x1, button.y1), fill, -1)
+        if clickable:
+            cv2.rectangle(panel, (button.x0, button.y0), (button.x1, button.y1), (150, 150, 150), 1)
+        scale = 0.7 if button.label in ("-", "+") else 0.5
+        (w, h), _ = cv2.getTextSize(button.label, FONT, scale, 1)
         org = ((button.x0 + button.x1 - w) // 2, (button.y0 + button.y1 + h) // 2)
-        _text(panel, button.label, org, 0.5, TEXT)
+        _text(panel, button.label, org, scale, TEXT, 2 if scale > 0.5 else 1)
 
 
 def draw_panel(board: chess.Board, status: list[str], buttons: list[Button],
-               selected_ply: int | None = None) -> tuple[np.ndarray, list[MoveToken]]:
+               selected_ply: int | None = None,
+               big_headline: bool = False) -> tuple[np.ndarray, list[MoveToken]]:
     """Build the panel image (PANEL_H x PANEL_W). Returns (image, clickable moves).
 
     selected_ply: in the position picker, the half-move whose position is previewed
     in the diagram and highlighted in the move list. None in normal game mode.
+    big_headline: draw the first status line large (e.g. "Stockfish plays: Nf3").
     """
     panel = np.full((PANEL_H, PANEL_W, 3), BACKGROUND, np.uint8)
     shown = board if selected_ply is None else board_at_ply(board, selected_ply)
     _draw_diagram(panel, shown)
     for i, line in enumerate(status[:3]):
-        _text(panel, line, (15, 360 + 24 * i), 0.55, TEXT if i == 0 else DIM, 2 if i == 0 else 1)
+        if i == 0 and big_headline:
+            _text(panel, line, (15, 362), 0.8, (90, 200, 230), 2)
+        else:
+            y = 360 + 24 * i + (6 if big_headline else 0)
+            _text(panel, line, (15, y), 0.55, TEXT if i == 0 else DIM, 2 if i == 0 else 1)
     tokens = _draw_moves(panel, board, selected_ply)
     _draw_buttons(panel, buttons)
     return panel, tokens

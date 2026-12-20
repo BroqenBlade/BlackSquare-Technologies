@@ -32,3 +32,13 @@ calibration.json
 
 # Autosaved game (main.py)
 saved_game.pgn
+
+# Chess engine binaries (large; each person downloads their own, see engines/README.md)
+engines/*
+!engines/README.md
+
+# Frames saved with D on the calibration screen (camera images of your room)
+calibration_failures/
+
+# Games exported with the Save PGN button
+games/

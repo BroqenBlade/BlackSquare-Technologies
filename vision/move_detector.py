@@ -5,12 +5,16 @@ The idea in three steps:
      Averaging removes most of the camera's pixel noise.
   2. Change score: for each square, measure how much its centre circle changed
      between the previous snapshot and the new one, after correcting for lighting.
-  3. Matching: for every legal move, python-chess tells us which squares that move
-     changes. Each move gets a score from the change scores of its squares, and the
-     best-scoring move is applied if it is clearly ahead of the runner-up.
+  3. Matching: every candidate (one legal move, or Stockfish's move followed by one
+     legal reply) is played on a copy of the board. Comparing that position with the
+     one at the reference snapshot predicts which squares should look different and
+     which should look the same. The candidate whose prediction agrees best with the
+     observed change scores wins, if it is clearly ahead of the runner-up.
+     Against Stockfish, one snapshot holds two moves (Stockfish's, played by the
+     human, then the human's reply): see match_engine_then_reply.
 
-Steps 1-2 are image processing (OpenCV). Step 3, match_move(), only needs a
-chess.Board and a dict of scores, so it can be unit tested without a camera.
+Steps 1-2 are image processing (OpenCV). Step 3 only needs a chess.Board and a dict
+of scores, so it can be unit tested without a camera.
 
 All tuning values are the constants just below.
 """
@@ -34,12 +38,18 @@ FRAMES_TO_AVERAGE = 5        # frames averaged into each snapshot
 LIGHTING_WINDOW = 2          # lighting is estimated over (2*this+1)^2 squares around each square
 
 # --- Which move? -----------------------------------------------------------------------
-NOISE_LEVEL = 10.0           # a square counts as "changed" above this. A move qualifies only
-                             # if ALL its squares changed; its score is the sum of
-                             # (square score - NOISE_LEVEL) over its squares.
-MIN_SCORE_GAP = 20.0         # apply the best move if it beats the runner-up by this much...
-MIN_SCORE_RATIO = 1.5        # ...or if its score is at least this many times the runner-up's.
-                             # Otherwise the two are too close: reject and show both.
+NOISE_LEVEL = 10.0           # lowest "a square changed" threshold. It rises on a noisy board
+NOISE_SIGMAS = 4.0           # (threshold = median + this many robust std-devs of all scores).
+                             # A candidate is dropped if a square it must change is below it.
+FULL_CHANGE = 40.0           # a score this high (or half the strongest change, if lower, but
+                             # never below 2 x the threshold) counts as a complete change;
+                             # weaker scores count as partial (see change_levels).
+OCCUPANCY_WEIGHT = 1.0       # weight of "the classifier sees another occupant than the candidate
+                             # predicts" against one wrongly changed / unchanged square.
+CONFIDENT_OCCUPANCY_ERROR = 0.5  # a total occupancy mismatch above this -> low confidence.
+AMBIGUITY_MARGIN = 0.5       # apply the best candidate only if its error is lower than the
+                             # runner-up's by at least this (in "squares": 1.0 = one square
+                             # wrongly changed / unchanged). Otherwise reject and show both.
 
 # --- How sure? (only decides whether the "low confidence" warning is shown) -------------
 CONFIDENT_SQUARE_CHANGE = 20.0   # every square of the move changed at least this much, and
@@ -145,10 +155,204 @@ def squares_changed_by(board: chess.Board, move: chess.Move) -> set[str]:
     2 squares, en passant 3 (the captured pawn is not on the destination square),
     castling 4 (king and rook both move).
     """
+    return squares_changed_by_moves(board, [move])
+
+
+def squares_changed_by_moves(board: chess.Board, moves: list[chess.Move]) -> set[str]:
+    """The squares that should LOOK different after playing `moves` in order.
+
+    Comparing only the start and the end is what the camera sees too: e.g. if
+    Stockfish's knight goes to f6 and the human then takes it there, f6 goes from
+    empty to the human's piece, and g8 from knight to empty.
+
+    A square counts as changed when its occupant's COLOUR differs (empty / white /
+    black), not the piece type: if a black pawn takes on e4 and a white pawn (or any
+    white piece) takes back, e4 looks the same afterwards, so it must not be required
+    to change, and a change there is not evidence for the candidate.
+    """
     after = board.copy(stack=False)
-    after.push(move)
+    for move in moves:
+        after.push(move)
     return {chess.square_name(sq) for sq in chess.SQUARES
-            if board.piece_at(sq) != after.piece_at(sq)}
+            if board.color_at(sq) != after.color_at(sq)}
+
+
+def _queen_or_normal(moves):
+    """Legal moves, with promotions only to a queen (auto-queen, for now)."""
+    return [m for m in moves if m.promotion in (None, chess.QUEEN)]
+
+
+def _occupant(color: bool | None) -> int:
+    """Index of a square's occupant in a SquareClass: 0 empty, 1 white, 2 black."""
+    return 0 if color is None else (1 if color == chess.WHITE else 2)
+
+
+@dataclass
+class SequenceMatch:
+    """Result of match_sequences(): which sequence of moves explains the change."""
+    moves: list[chess.Move] | None   # the detected moves, or None if rejected
+    confident: bool                  # False -> apply, but show a "low confidence" warning
+    score: float                     # best candidate's score = -error (0 is a perfect fit)
+    squares: set[str]                # best candidate's squares (even if rejected)
+    reason: str                      # human-readable explanation
+    runner_up: list[chess.Move] | None = None
+    candidates: list[tuple[list[chess.Move], float]] = field(default_factory=list)  # top 3
+    detail: str = ""                 # the top candidates with their errors, for the log
+    breakdown: str = ""              # per-square reasons for the top two candidates
+
+
+def noise_threshold(scores: dict[str, float]) -> float:
+    """Adaptive "this square really changed" threshold, from the board's own noise.
+
+    Most squares don't change, so the median score is the background level and the
+    median absolute deviation (MAD, x1.4826 to match a standard deviation) is its
+    spread; a handful of moved pieces barely affect either. The threshold is
+    background + NOISE_SIGMAS spreads, but never below NOISE_LEVEL.
+    """
+    values = list(scores.values())
+    median = statistics.median(values)
+    spread = 1.4826 * statistics.median(abs(v - median) for v in values)
+    return max(NOISE_LEVEL, median + NOISE_SIGMAS * spread)
+
+
+def change_levels(scores: dict[str, float], threshold: float) -> dict[str, float]:
+    """Turn each square's raw score into 'how much it changed', from 0 to 1.
+
+    0 = background noise (below half the threshold), 1 = a complete change (the scale
+    is FULL_CHANGE, or half the strongest change on a low-contrast board, but never
+    below twice the threshold). In between = partial: a piece that was nudged, a
+    shadow, or a weak piece on a same-coloured square.
+    """
+    floor = threshold / 2
+    full = max(2 * threshold, min(FULL_CHANGE, max(scores.values()) / 2))
+    return {name: min(1.0, max(0.0, (value - floor) / (full - floor)))
+            for name, value in scores.items()}
+
+
+def _score_candidate(board: chess.Board, sequence: list[chess.Move], levels: dict[str, float],
+                     classes) -> tuple[float, set[str], set[str], dict[str, tuple[str, float]]]:
+    """Error of one candidate, its must-change squares, its touched-but-same-colour
+    squares, and the per-square reasons.
+
+    `board` is the REFERENCE position; the candidate's final position is `board` plus
+    all the moves of `sequence`. Per square:
+      * colour changes (empty/white/black)      -> must look changed; else "missed".
+      * colour stays, but a move started or ended there (e.g. a recapture on the same
+        square, a pawn swapped for a knight)   -> a weak or moderate change is natural:
+        no cost either way.
+      * square untouched                        -> must look unchanged; else "unexplained".
+      * with `classes` (SquareClass per square): the final occupant must match what the
+        classifier sees, weighted by its confidence -> "occupancy".
+    """
+    final = board.copy(stack=False)
+    touched = set()
+    for move in sequence:
+        final.push(move)
+        touched.update((chess.square_name(move.from_square), chess.square_name(move.to_square)))
+    changed = {chess.square_name(sq) for sq in chess.SQUARES
+               if board.color_at(sq) != final.color_at(sq)}
+    reasons: dict[str, tuple[str, float]] = {}
+    for name, level in levels.items():
+        if name in changed:
+            cost, kind = 1.0 - level, "missed"
+        elif name in touched:
+            cost, kind = 0.0, ""
+        else:
+            cost, kind = level, "unexplained"
+        if cost > 0:
+            reasons[name] = (kind, cost)
+    change_error = sum(cost for _, cost in reasons.values())
+    occupancy_error = 0.0
+    if classes is not None:
+        for name, seen in classes.items():
+            predicted = _occupant(final.color_at(chess.parse_square(name)))
+            cost = OCCUPANCY_WEIGHT * seen.confidence * (1.0 - seen.probs[predicted])
+            if cost > 0.02:
+                kind, previous = "occupancy", reasons.get(name, ("", 0.0))[1]
+                reasons[name] = (kind if not previous else f"{reasons[name][0]}+occupancy",
+                                 previous + cost)
+            occupancy_error += cost
+    return change_error + occupancy_error, changed, touched - changed, reasons
+
+
+def _explain(text: str, error: float, reasons: dict[str, tuple[str, float]]) -> str:
+    worst = sorted(reasons.items(), key=lambda item: item[1][1], reverse=True)[:6]
+    parts = ", ".join(f"{name} {kind} {cost:.2f}" for name, (kind, cost) in worst)
+    return f"    {text}: error {error:.2f}" + (f" <- {parts}" if parts else "")
+
+
+def match_sequences(board: chess.Board, scores: dict[str, float],
+                    sequences: list[list[chess.Move]], describe, classes=None) -> SequenceMatch:
+    """Find the sequence of moves (played from `board`) that best explains the scores.
+
+    `board` is the position at the reference snapshot. Every candidate is played out in
+    full on a copy and its final position is compared with it, square by square (see
+    _score_candidate); the error is the sum of
+
+      * missed:      a square that must change but didn't (1 - how much it changed),
+      * unexplained: an untouched square that changed (how much),
+      * occupancy:   the classifier (vision/occupancy.py) sees something else on a
+                     square than the candidate's final position puts there.
+
+    So a change the candidate cannot explain (the bot's captured pawn leaving d5 does
+    not support "d4-d5") costs as much as a predicted change that didn't happen, and
+    "bishop left b4" can't be mistaken for "white pawn arrived on b4".
+
+    1. A candidate is dropped if a square it must change is below the adaptive
+       threshold (noise_threshold): a piece cannot have moved without a trace.
+    2. The lowest error wins. It is accepted if it is lower than the runner-up's by
+       AMBIGUITY_MARGIN; otherwise it's ambiguous: rejected, both are named.
+    3. Unrelated disturbance (e.g. lighting noise on h1) doesn't reject the move; it
+       only lowers the confidence (see CONFIDENT_*).
+
+    describe(sequence) gives the text used for a candidate in the messages.
+    """
+    threshold = noise_threshold(scores)
+    levels = change_levels(scores, threshold)
+    ranked = []
+    for sequence in sequences:
+        error, squares, swapped, reasons = _score_candidate(board, sequence, levels, classes)
+        if not squares or min(scores[s] for s in squares) < threshold:
+            continue  # this sequence would have changed a square that stayed the same
+        ranked.append((error, sequence, squares, reasons, swapped))
+
+    if not ranked:
+        return SequenceMatch(None, False, 0.0, set(),
+                             "No legal move explains the change "
+                             f"(most changed: {top_changes(scores, 3)}).")
+
+    # Equal errors (e.g. both saturated): the candidate with the stronger raw evidence first.
+    ranked.sort(key=lambda entry: (round(entry[0], 6), -sum(scores[s] for s in entry[2])))
+    error, sequence, squares, reasons, swapped = ranked[0]
+    candidates = [(seq, -err) for err, seq, _, _, _ in ranked[:3]]
+    text = describe(sequence)
+    detail = "; ".join(f"{describe(seq)} error {err:.2f}" for err, seq, _, _, _ in ranked[:3])
+    breakdown = "\n".join(_explain(describe(seq), err, why) for err, seq, _, why, _ in ranked[:2])
+
+    runner_up = None
+    if len(ranked) > 1:
+        runner_error, runner_up, _, _, _ = ranked[1]
+        if runner_error - error < AMBIGUITY_MARGIN:
+            return SequenceMatch(None, False, -error, squares,
+                                 f"Ambiguous: {text} (error {error:.2f}) or "
+                                 f"{describe(runner_up)} (error {runner_error:.2f})?",
+                                 runner_up, candidates, detail, breakdown)
+
+    weakest_in = min(scores[s] for s in squares)
+    # (a square where a piece was swapped for one of the same colour may well change)
+    strongest_out = max(scores[s] for s in SQUARE_NAMES if s not in squares | swapped)
+    occupancy_error = sum(cost for kind, cost in reasons.values() if "occupancy" in kind)
+    confident = (weakest_in >= CONFIDENT_SQUARE_CHANGE
+                 and weakest_in - strongest_out >= CONFIDENT_MARGIN
+                 and occupancy_error < CONFIDENT_OCCUPANCY_ERROR)
+    if confident:
+        reason = f"Detected {text} (error {error:.2f})."
+    else:
+        reason = (f"Applied {text} (low confidence): weakest square {weakest_in:.0f}, "
+                  f"strongest other square {strongest_out:.0f}"
+                  + (f", occupancy mismatch {occupancy_error:.1f}." if occupancy_error else "."))
+    return SequenceMatch(sequence, confident, -error, squares, reason, runner_up,
+                         candidates, detail, breakdown)
 
 
 @dataclass
@@ -156,70 +360,50 @@ class MoveMatch:
     """Result of match_move()."""
     move: chess.Move | None          # the move to apply, or None if rejected
     confident: bool                  # False -> apply, but show a "low confidence" warning
-    score: float                     # best candidate's score
+    score: float                     # best candidate's score = -error (0 is a perfect fit)
     squares: set[str]                # best candidate's squares (even if rejected)
     reason: str                      # human-readable explanation
     runner_up: chess.Move | None = None
     candidates: list[tuple[chess.Move, float]] = field(default_factory=list)  # top 3 (move, score)
+    detail: str = ""                 # the top candidates with their errors, for the log
+    breakdown: str = ""              # per-square reasons for the top two candidates
 
 
-def match_move(board: chess.Board, scores: dict[str, float]) -> MoveMatch:
-    """Find the legal move that best explains the change scores.
+def match_move(board: chess.Board, scores: dict[str, float], classes=None) -> MoveMatch:
+    """Find the single legal move that best explains the change scores.
 
-    1. Each legal move qualifies only if every square it changes (from, to, plus the
-       rook for castling or the captured pawn for en passant) has a score above
-       NOISE_LEVEL. Without this, moves touching more squares would always win
-       (castling over a plain rook move), and a removed piece would be "explained"
-       by moving it to some square that didn't change.
-    2. Its score = sum over its squares of (square score - NOISE_LEVEL).
-    3. The best move is applied if it beats the runner-up by MIN_SCORE_GAP, or by a
-       factor MIN_SCORE_RATIO. Otherwise it's ambiguous: rejected, both are named.
-    4. Unrelated squares (e.g. lighting noise on h1) don't cause a rejection; they
-       only lower the confidence (see CONFIDENT_*).
-
-    Promotions are only considered to a queen (auto-queen, for now).
+    See match_sequences() for the rules. Promotions only to a queen (auto-queen).
     """
-    ranked = []
-    for move in board.legal_moves:
-        if move.promotion not in (None, chess.QUEEN):
-            continue
-        squares = squares_changed_by(board, move)
-        values = [scores[s] for s in squares]
-        if min(values) < NOISE_LEVEL:
-            continue  # this move would have changed a square that stayed the same
-        ranked.append((sum(v - NOISE_LEVEL for v in values), move, squares))
+    sequences = [[move] for move in _queen_or_normal(board.legal_moves)]
+    result = match_sequences(board, scores, sequences, lambda seq: board.san(seq[0]), classes)
+    return MoveMatch(result.moves[0] if result.moves else None, result.confident,
+                     result.score, result.squares, result.reason,
+                     result.runner_up[0] if result.runner_up else None,
+                     [(seq[0], sc) for seq, sc in result.candidates], result.detail,
+                     result.breakdown)
 
-    if not ranked:
-        return MoveMatch(None, False, 0.0, set(),
-                         "No legal move explains the change "
-                         f"(most changed: {top_changes(scores, 3)}).")
 
-    ranked.sort(key=lambda entry: entry[0], reverse=True)
-    score, move, squares = ranked[0]
-    candidates = [(m, s) for s, m, _ in ranked[:3]]
-    san = board.san(move)
+def match_engine_then_reply(board: chess.Board, scores: dict[str, float],
+                            engine_move: chess.Move, classes=None) -> SequenceMatch:
+    """Stockfish's move is certain; find the human's reply to it.
 
-    runner_up = None
-    if len(ranked) > 1:
-        runner_score, runner_up, _ = ranked[1]
-        gap = score - runner_score
-        ratio = score / runner_score if runner_score > 0 else math.inf
-        if gap < MIN_SCORE_GAP and ratio < MIN_SCORE_RATIO:
-            other = board.san(runner_up)
-            return MoveMatch(None, False, score, squares,
-                             f"Ambiguous: {san} ({score:.0f}) or {other} ({runner_score:.0f})?",
-                             runner_up, candidates)
+    `board` is the position at the REFERENCE snapshot, i.e. before Stockfish's move.
+    The human then played Stockfish's move and a reply, and pressed SPACE: pressing
+    SPACE means a reply was played. The only unknown is therefore the reply, and the
+    candidates are exactly the legal replies in the position after `engine_move`
+    (Result.moves is [engine_move, reply]). There is no "no reply" candidate.
 
-    weakest_in = min(scores[s] for s in squares)
-    strongest_out = max(scores[s] for s in SQUARE_NAMES if s not in squares)
-    confident = (weakest_in >= CONFIDENT_SQUARE_CHANGE
-                 and weakest_in - strongest_out >= CONFIDENT_MARGIN)
-    if confident:
-        reason = f"Detected {san} (score {score:.0f})."
-    else:
-        reason = (f"Applied {san} (low confidence): weakest square {weakest_in:.0f}, "
-                  f"strongest other square {strongest_out:.0f}.")
-    return MoveMatch(move, confident, score, squares, reason, runner_up, candidates)
+    The one exception: if Stockfish's move ends the game there is no reply to find,
+    and SPACE just confirms that it was played (Result.moves is [engine_move]).
+    """
+    after = board.copy()
+    after.push(engine_move)
+    replies = _queen_or_normal(after.legal_moves)
+    if not replies:
+        return match_sequences(board, scores, [[engine_move]],
+                               lambda seq: f"Stockfish's {board.san(engine_move)}", classes)
+    sequences = [[engine_move, reply] for reply in replies]
+    return match_sequences(board, scores, sequences, lambda seq: after.san(seq[1]), classes)
 
 
 # ------------------------------------------------------------------------------ display

@@ -5,3 +5,4 @@ opencv-python==5.1.0.95
 chess==1.11.2
 numpy==2.5.5
 matplotlib==3.11.2
+pyttsx3==2.99

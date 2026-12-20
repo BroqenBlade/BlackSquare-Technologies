@@ -7,13 +7,14 @@ chess games. It can be opened in any chess program, e.g. pasted into lichess.org
 analysis board.
 """
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import chess
 import chess.pgn
 
 SAVE_FILE = Path(__file__).resolve().parent.parent / "saved_game.pgn"
+GAMES_DIR = Path(__file__).resolve().parent.parent / "games"
 
 
 def move_list_lines(board: chess.Board) -> list[str]:
@@ -57,6 +58,70 @@ def ply_label(board: chess.Board, ply: int) -> str:
     before = board_at_ply(board, ply - 1)
     dots = "." if before.turn == chess.WHITE else "..."
     return f"{before.fullmove_number}{dots} {before.san(board.move_stack[ply - 1])}"
+
+
+def board_from_fen(text: str) -> chess.Board:
+    """A game starting from the FEN in `text` (e.g. pasted from lichess or chess.com).
+
+    FEN (Forsyth-Edwards Notation) is one line of text describing a position: pieces,
+    side to move, castling rights, en passant square, move counters. Raises ValueError
+    with a readable message if the text isn't a FEN or the position is impossible.
+
+    Forgiving about how it was copied: surrounding spaces, quotes, a leading "FEN:" and
+    line breaks are ignored; a bare piece-placement part means White to move, no
+    castling. Castling rights without the matching rook are dropped quietly. The
+    returned board has no moves: the position is the start of the game.
+    """
+    cleaned = " ".join(text.replace('"', " ").replace("'", " ").split())
+    if cleaned.lower().startswith("fen:"):
+        cleaned = cleaned[4:].strip()
+    if not cleaned:
+        raise ValueError("the text is empty")
+    try:
+        board = chess.Board(cleaned)
+    except ValueError as err:
+        raise ValueError(f"not a FEN ({err})") from None
+
+    problems = board.status() & ~chess.STATUS_BAD_CASTLING_RIGHTS
+    if problems:
+        names = [flag.name.replace("_", " ").lower() for flag in chess.Status if flag & problems]
+        raise ValueError("impossible position: " + ", ".join(names))
+    board.castling_rights = board.clean_castling_rights()
+    return board
+
+
+def game_to_pgn(board: chess.Board, white: str = "?", black: str = "?",
+                when: datetime | None = None) -> str:
+    """The whole game as PGN text: headers (players, date, result) and every move.
+
+    Result is "1-0", "0-1" or "1/2-1/2" once the game is over, "*" while it isn't.
+    A game that started from a custom position (a FEN) carries it in the FEN/SetUp
+    headers, so any chess program replays it correctly.
+    """
+    game = chess.pgn.Game.from_board(board)
+    game.headers["Event"] = "ChessBot game"
+    game.headers["Site"] = "ChessBot"
+    game.headers["Date"] = (when or datetime.now()).strftime("%Y.%m.%d")
+    game.headers["White"], game.headers["Black"] = white, black
+    return str(game) + "\n"
+
+
+def save_pgn(board: chess.Board, white: str = "?", black: str = "?",
+             folder: Path = GAMES_DIR, when: datetime | None = None) -> Path:
+    """Save the whole game as its own PGN file in `folder` and return the path.
+
+    The name holds the date and time (games/game_2026-12-20_153012.pgn), so a game never
+    overwrites another one; two saves within the same second get _2, _3...
+    """
+    when = when or datetime.now()
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"game_{when:%Y-%m-%d_%H%M%S}"
+    path, n = folder / f"{stem}.pgn", 1
+    while path.exists():
+        n += 1
+        path = folder / f"{stem}_{n}.pgn"
+    path.write_text(game_to_pgn(board, white, black, when), encoding="utf-8")
+    return path
 
 
 def save_game(board: chess.Board, path: Path = SAVE_FILE) -> None:
