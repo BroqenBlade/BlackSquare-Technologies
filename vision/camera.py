@@ -32,6 +32,17 @@ def frame_size(cap: cv2.VideoCapture) -> tuple[int, int]:
     return int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
 
+def warm_up(cap: cv2.VideoCapture, frames: int = 25) -> None:
+    """Read and throw away the first frames after opening a camera.
+
+    Webcams deliver dark, blurry or badly exposed frames for the first second or so while
+    auto-exposure, white balance and focus settle. Calibrating on those is a common cause
+    of "couldn't find the board" right at start-up.
+    """
+    for _ in range(frames):
+        read_frame(cap)
+
+
 def average_frames(cap: cv2.VideoCapture, n: int = 5):
     """Average n fresh frames to reduce camera noise. Returns a float32 BGR image."""
     read_frame(cap)  # discard one frame, in case the driver had an old one queued

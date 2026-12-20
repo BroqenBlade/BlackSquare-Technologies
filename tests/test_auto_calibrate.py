@@ -91,3 +91,170 @@ class TestOrderClockwise(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --------------------------------------------------------------------------------------
+# Robustness: the framing of the real set-up (board filling the frame, white border) and
+# the things that make real frames harder than the clean synthetic ones above.
+
+import cv2  # noqa: E402  (grouped with the new tests)
+
+from tests import synthetic_camera as sc  # noqa: E402
+from vision.auto_calibrate import (  # noqa: E402
+    GRID,
+    checker_alternation,
+    correct_shift,
+    find_inner_corners,
+    lattice_points,
+    orientation_from_saved,
+)
+
+WHITE_SIDE_FOR_K = ["bottom", "right", "top", "left"]
+
+
+def corner_error(result, truth) -> float:
+    return float(np.hypot(*(result.corners - truth).T).max())
+
+
+class TestRealFraming(unittest.TestCase):
+    """The board nearly fills the 1280x720 frame, with a white border like the real board."""
+
+    def test_all_four_orientations(self):
+        # Regression: with OpenCV's "largest grid" mode this found 7x7 only half the time
+        # (it answered 4x3, 8x7, 7x8 ...), and differently when the board was turned 90 degrees.
+        for k in range(4):
+            with self.subTest(k=k):
+                frame, truth = sc.make_frame(k)
+                result = find_board(frame)
+                self.assertEqual(result.white_side, WHITE_SIDE_FOR_K[k])
+                self.assertLess(corner_error(result, truth), 3.0)
+                self.assertEqual(result.warnings, [])
+                self.assertIn("full 7x7 grid", result.detail)
+
+    def test_exact_grid_not_oversized_one(self):
+        gray = cv2.cvtColor(sc.make_frame(1)[0], cv2.COLOR_BGR2GRAY)
+        corners, how = find_inner_corners(gray)
+        self.assertEqual(corners.shape, (7, 7, 2))
+        self.assertEqual(how, "plain")
+
+
+class TestDegradedFrames(unittest.TestCase):
+    rng = np.random.default_rng(5)
+
+    def check(self, degrade, leans=(0.0, 1.0), ks=range(4), tolerance=4.0):
+        for lean in leans:
+            for k in ks:
+                with self.subTest(lean=lean, k=k):
+                    frame, truth = sc.make_frame(k, lean)
+                    result = find_board(degrade(frame))
+                    self.assertEqual(result.white_side, WHITE_SIDE_FOR_K[k], result.detail)
+                    self.assertLess(corner_error(result, truth), tolerance, result.detail)
+
+    def test_noise(self):
+        self.check(lambda f: sc.add_noise(f, 15, self.rng))
+
+    def test_blur(self):
+        self.check(lambda f: sc.blur(f, 3.0))
+
+    def test_light_falling_off_to_one_side(self):
+        self.check(lambda f: sc.gradient(f, 0.5))
+
+    def test_jpeg_compression(self):
+        self.check(lambda f: sc.jpeg(f, 25))
+
+    def test_low_contrast(self):
+        self.check(lambda f: sc.low_contrast(f, 0.35))
+
+    def test_dark_image_as_in_the_first_frames_of_a_webcam(self):
+        self.check(lambda f: sc.add_noise(sc.darken(f, 0.12), 4, self.rng), leans=(0.0,))
+
+    def test_hand_over_one_corner_uses_a_partial_grid(self):
+        # Corners at the bottom right are hidden: the full 7x7 can't be found.
+        frame, truth = sc.make_frame(0)
+        result = find_board(sc.hand(frame, (700, 400, 960, 700)))
+        self.assertIn("partial grid", result.detail)
+        self.assertLess(corner_error(result, truth), 4.0)
+        self.assertEqual(result.white_side, "bottom")
+
+    def test_leaning_pieces_and_blur_dont_shift_the_grid_by_a_square(self):
+        # Regression: this frame gave a grid one square off (72 px error, "a1 looks light").
+        frame, truth = sc.make_frame(2, 1.0)
+        result = find_board(sc.blur(frame, 1.5))
+        self.assertLess(corner_error(result, truth), 3.0, result.detail)
+
+
+class TestNeverAWrongAnswer(unittest.TestCase):
+    """When the board can't be seen, say so: a wrong calibration ruins every square."""
+
+    def assertRefuses(self, frame):
+        with self.assertRaises(AutoCalibrationError):
+            find_board(frame)
+
+    def test_hand_over_the_middle(self):
+        self.assertRefuses(sc.hand(sc.make_frame(0)[0], (450, 250, 700, 450)))
+
+    def test_blank_and_noise_frames(self):
+        self.assertRefuses(np.full((720, 1280, 3), 128, np.uint8))
+        self.assertRefuses(np.random.default_rng(0).integers(0, 255, (720, 1280, 3)).astype(np.uint8))
+
+    def test_black_frame(self):
+        self.assertRefuses(np.zeros((720, 1280, 3), np.uint8))
+
+    def test_very_dark_frame_is_still_read(self):
+        # A webcam's first frames: a few grey levels of signal. Stretching rescues them.
+        frame, truth = sc.make_frame(0)
+        self.assertLess(corner_error(find_board(sc.darken(frame, 0.02)), truth), 4.0)
+
+
+class TestShiftCorrection(unittest.TestCase):
+    def setUp(self):
+        top_down = sc.render_top_down(0.0)
+        self.frame, matrix = sc.to_camera(top_down)
+        self.gray = cv2.cvtColor(self.frame, cv2.COLOR_BGR2GRAY)
+        # lattice (squares from the board corner) -> canvas pixels -> camera pixels
+        self.true_h = matrix @ np.array([[100, 0, 100], [0, 100, 100], [0, 0, 1]], np.float64)
+
+    def shifted(self, dx, dy):
+        return self.true_h @ np.array([[1, 0, dx], [0, 1, dy], [0, 0, 1]], np.float64)
+
+    def test_true_placement_alternates_best(self):
+        true_score = checker_alternation(self.gray, self.true_h)
+        self.assertGreater(true_score, 0.95)
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            self.assertLess(checker_alternation(self.gray, self.shifted(dx, dy)), true_score - 0.08)
+
+    def test_a_hypothesis_one_square_off_is_slid_back(self):
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            with self.subTest(shift=(dx, dy)):
+                corrected, score, shift = correct_shift(self.gray, self.shifted(dx, dy))
+                self.assertEqual(shift, (-dx, -dy))
+                np.testing.assert_allclose(corrected / corrected[2, 2], self.true_h / self.true_h[2, 2],
+                                           rtol=1e-6, atol=1e-6)
+
+    def test_a_correct_hypothesis_is_left_alone(self):
+        _, _, shift = correct_shift(self.gray, self.true_h)
+        self.assertEqual(shift, (0, 0))
+
+
+class TestOrientationFromSavedCalibration(unittest.TestCase):
+    def test_board_without_pieces_takes_the_saved_orientation(self):
+        frame, truth = sc.make_frame(1, pieces=False)   # White on the right; no pieces to show it
+        with self.assertRaises(AutoCalibrationError):
+            find_board(frame)
+        saved = truth + np.float32([[3, -2], [-2, 4], [2, 2], [-3, 1]])   # camera moved a little
+        result = find_board(frame, saved)
+        self.assertEqual(result.white_side, "right")
+        self.assertLess(corner_error(result, truth), 3.0)
+        self.assertTrue(any("previous calibration" in w for w in result.warnings))
+
+    def test_saved_calibration_far_away_is_not_trusted(self):
+        frame, truth = sc.make_frame(1, pieces=False)
+        elsewhere = truth + 300
+        with self.assertRaises(AutoCalibrationError):
+            find_board(frame, elsewhere)
+
+    def test_orientation_from_saved_picks_the_nearest_naming(self):
+        clockwise = order_clockwise(sc.make_frame(0)[1])
+        from vision.auto_calibrate import name_corners
+        for k in range(4):
+            self.assertEqual(orientation_from_saved(clockwise, name_corners(clockwise, k) + 2.0), k)
